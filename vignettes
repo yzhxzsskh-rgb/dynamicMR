@@ -1,0 +1,86 @@
+---
+title: "Getting Started with dynamicMR"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting Started with dynamicMR}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, eval = FALSE)
+```
+
+## Introduction
+
+`dynamicMR` enables systematic discovery of context-specific causal genes by
+combining dynamic cis-eQTLs across cellular activation trajectories with
+two-sample Mendelian randomization.
+
+## Installation
+
+```r
+install.packages(c("data.table", "ggplot2", "metafor"))
+# devtools::install_github("yourusername/dynamicMR")
+```
+
+## Workflow
+
+### 1. Load data
+
+```r
+library(data.table)
+
+# MR results (from TwoSampleMR or similar)
+load("mr_res_dynamic.Rdata")
+setDT(mr_res_dynamic)
+
+# Coloc results
+coloc <- fread("coloc_res.csv")
+```
+
+### 2. Genome-wide scan
+
+```r
+sig <- genomewide_summary(mr_res_dynamic, coloc, outcome_name = "Stroke")
+print(sig)
+```
+
+### 3. Deep-dive a gene of interest
+
+```r
+hsd <- mr_res_dynamic[gene.exposure == "HSD17B12" & outcome == "Stroke", ]
+
+# Merge coloc
+hsd[, merge_key := paste(exposure, gene.exposure, sep = "|")]
+coloc[, merge_key := paste(Cell, Gene, sep = "|")]
+hsd <- merge(hsd, coloc[, .(merge_key, PP.H4 = H4)], by = "merge_key", all.x = TRUE)
+
+# Instrument strength
+hsd <- instrument_strength(hsd)
+cat("Min F =", round(min(hsd$F_stat, na.rm = TRUE), 1), "\n")
+```
+
+### 4. Dose-response meta-regression
+
+```r
+dr <- dose_response(hsd)
+print(dr$summary)
+```
+
+### 5. Generate figures
+
+```bash
+Rscript scripts/dynamic_MR_pipeline.R \
+  --mr mr_res_dynamic.Rdata \
+  --coloc coloc_res.csv \
+  --out figures/ \
+  --gene HSD17B12
+```
+
+## Interpreting Results
+
+- **F > 10**: adequate instrument strength
+- **PP.H4 > 0.8**: strong colocalization support
+- **Meta-regression slope p < 0.05**: significant dose-response relationship
+- **R² = 100%**: eQTL strength fully explains MR effect heterogeneity
