@@ -1,1 +1,115 @@
+#' Inverse dose-response meta-regression
+#'
+#' Fits a random-effects meta-regression testing whether eQTL effect size
+#' (beta) predicts the MR effect (log OR) across cell-time contexts that
+#' share the same lead variant.
+#'
+#' @param dt A \code{data.table} / \code{data.frame} with columns:
+#'   \code{beta.eQTL}, \code{se.eQTL}, \code{or}, \code{or_lci95}, \code{or_uci95}.
+#' @return A list with the metafor model object and a one-row summary.
+#' @export
+dose_response <- function(dt) {
+  if (!requireNamespace("metafor", quietly = TRUE)) {
+    stop("Package 'metafor' is required. Install with install.packages('metafor').")
+  }
+  dt <- data.table::as.data.table(dt)
+  dt[, logOR := log(or)]
+  dt[, se_logOR := (log(or_uci95) - log(or_lci95)) / (2 * 1.96)]
+
+  m0 <- metafor::rma(yi = logOR, sei = se_logOR, data = dt, method = "REML")
+  m1 <- metafor::rma(yi = logOR, sei = se_logOR, mods = ~ beta.eQTL,
+                     data = dt, method = "REML")
+
+  summary_out <- data.frame(
+    k = m1$k,
+    I2_total = round(m0$I2, 2),
+    Q_p = format(m0$QEp, digits = 3),
+    slope = round(m1$beta[2], 4),
+    slope_p = format(m1$pval[2], digits = 3),
+    R2 = round(m1$R2 * 100, 1)
+  )
+  list(null_model = m0, meta_reg = m1, summary = summary_out)
+}
+
+
+#' Summarise genome-wide significant genes
+#'
+#' Identifies genes passing FDR threshold and merges coloc PP.H4 support.
+#'
+#' @param mr_dt MR results data.table (must contain \code{gene.exposure},
+#'   \code{outcome}, \code{qvalue}).
+#' @param coloc_dt Coloc results data.table (must contain \code{Gene},
+#'   \code{Cell}, \code{H4}). If \code{NULL}, coloc summary is skipped.
+#' @param outcome_name The outcome label to filter (default \code{"Stroke"}).
+#' @param fdr FDR threshold (default 0.05).
+#' @param pp_cut Coloc PP.H4 threshold (default 0.8).
+#' @return A data.table summarising each significant gene.
+#' @export
+genomewide_summary <- function(mr_dt, coloc_dt = NULL,
+                               outcome_name = "Stroke",
+                               fdr = 0.05, pp_cut = 0.8) {
+  mr <- data.table::as.data.table(mr_dt)
+  mr[, Cell := sub("_\\d+[hd]$", "", exposure)]
+  mr[, Time := sub(".*_(\\d+[hd])$", "\\1", exposure)]
+
+  stroke <- mr[outcome == outcome_name, ]
+  sig_genes <- stroke[qvalue < fdr, unique(gene.exposure)]
+  sig <- stroke[gene.exposure %in% sig_genes, ]
+
+  if (!is.null(coloc_dt)) {
+    coloc <- data.table::as.data.table(coloc_dt)
+    coloc[, PP.H4 := H4]
+    sig[, merge_key := paste(exposure, gene.exposure, sep = "|")]
+    coloc[, merge_key := paste(Cell, Gene, sep = "|")]
+    sig <- merge(sig, coloc[, .(merge_key, PP.H4)], by = "merge_key", all.x = TRUE)
+  }
+
+  res <- sig[qvalue < fdr, .(
+    n_MR_sig = .N,
+    n_coloc = if (!is.null(coloc_dt)) sum(PP.H4 > pp_cut, na.rm = TRUE) else NA_integer_,
+    max_PP.H4 = if (!is.null(coloc_dt)) max(PP.H4, na.rm = TRUE) else NA_real_,
+    min_q = min(qvalue)
+  ), by = gene.exposure]
+  data.table::setorder(res, -n_coloc, min_q)
+  res[]
+}
+
+
+#' Compute instrument strength (F-statistic)
+#'
+#' Calculates the F-statistic for each eQTL instrument as
+#' \code{(beta / se)^2}. F > 10 indicates adequate instrument strength
+#' (Staiger & Stock 1997).
+#'
+#' @param dt A \code{data.table} with columns \code{beta.eQTL} and \code{se.eQTL}.
+#' @return The input data.table with an added \code{F_stat} column.
+#' @export
+instrument_strength <- function(dt) {
+  dt <- data.table::as.data.table(dt)
+  dt[, F_stat := (beta.eQTL / se.eQTL)^2]
+  dt[]
+}
+
+
+#' Parse cell type and time from exposure identifier
+#'
+#' Splits an exposure string of the form \code{"CellType_16h"} into its
+#' cell-type and time-point components.
+#'
+#' @param exposure Character vector of exposure identifiers.
+#' @return A \code{data.frame} with columns \code{exposure}, \code{Cell},
+#'   and \code{Time}.
+#' @export
+#' @examples
+#' parse_celltime(c("CD4_Memory_stim_16h", "nTreg_0h", "TCM_5d"))
+parse_celltime <- function(exposure) {
+  Time <- sub(".*_(\\d+[hd])$", "\\1", exposure)
+  Cell <- sub("_\\d+[hd]$", "", exposure)
+  data.frame(
+    exposure = exposure,
+    Cell = Cell,
+    Time = Time,
+    stringsAsFactors = FALSE
+  )
+}
 
