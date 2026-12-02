@@ -1,0 +1,54 @@
+# Generate example data for testing the dynamicMR pipeline
+# This creates small synthetic datasets mimicking the structure of
+# real dynamic eQTL MR results.
+
+set.seed(42)
+
+# --- Example MR results ---
+genes <- c("HSD17B12", "NNT", "ROBO3", "GIMAP5", "HES4")
+cells <- c("CD4_Memory_stim", "TCM", "TEM", "nTreg", "TN_IFN")
+times <- c("0h", "16h", "40h", "5d")
+
+exposures <- c()
+for (c in cells) for (t in times) exposures <- c(exposures, paste(c, t, sep = "_"))
+
+n_rows <- length(genes) * length(exposures)
+mr_example <- data.frame(
+  id.exposure = paste0("ENSG", sample(1e5:9e5, n_rows), "_", rep(exposures, each = length(genes))),
+  id.outcome  = "Stroke",
+  outcome     = "Stroke",
+  exposure    = rep(exposures, each = length(genes)),
+  method      = "Wald ratio",
+  nsnp        = 1L,
+  b           = rnorm(n_rows, mean = -0.05, sd = 0.03),
+  se          = runif(n_rows, 0.008, 0.03),
+  stringsAsFactors = FALSE
+)
+mr_example$pval    <- 2 * pnorm(-abs(mr_example$b / mr_example$se))
+mr_example$lo_ci   <- mr_example$b - 1.96 * mr_example$se
+mr_example$up_ci   <- mr_example$b + 1.96 * mr_example$se
+mr_example$or      <- exp(mr_example$b)
+mr_example$or_lci95 <- exp(mr_example$lo_ci)
+mr_example$or_uci95 <- exp(mr_example$up_ci)
+mr_example$gene.exposure <- rep(genes, length(exposures))
+mr_example$qvalue  <- p.adjust(mr_example$pval, method = "BH")
+
+# --- Example coloc results ---
+coloc_example <- mr_example[mr_example$gene.exposure %in% c("HSD17B12", "NNT"), ]
+coloc_example <- coloc_example[, c("exposure", "gene.exposure")]
+colnames(coloc_example) <- c("Cell", "Gene")
+coloc_example$Dataset1 <- "eQTL"
+coloc_example$Dataset2 <- "GWAS"
+coloc_example$nsnps <- sample(100:500, nrow(coloc_example))
+coloc_example$H0 <- runif(nrow(coloc_example), 0, 0.1)
+coloc_example$H1 <- runif(nrow(coloc_example), 0, 0.1)
+coloc_example$H2 <- runif(nrow(coloc_example), 0, 0.05)
+coloc_example$H3 <- runif(nrow(coloc_example), 0, 0.05)
+coloc_example$H4 <- runif(nrow(coloc_example), 0.1, 0.95)
+coloc_example$SNP1 <- "rs3781805"
+coloc_example$SNP2 <- "rs3781805"
+
+# Save
+save(mr_example, file = "inst/extdata/mr_res_dynamic_example.Rdata")
+write.csv(coloc_example, "inst/extdata/coloc_res_example.csv", row.names = FALSE)
+cat("Example data saved to inst/extdata/\n")
