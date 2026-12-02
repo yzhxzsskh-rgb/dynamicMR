@@ -1,0 +1,19 @@
+# R
+.Rhistory
+.RData
+.Ruserdata
+*.Rproj
+
+# Output
+results/
+figures/
+*.pdf
+*.png
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Personal data (never commit real data)
+inst/extdata/mr_res_dynamic.Rdata
+inst/extdata/coloc_res.csv

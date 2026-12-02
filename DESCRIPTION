@@ -1,0 +1,24 @@
+Package: dynamicMR
+Type: Package
+Title: Dynamic eQTL-Guided Mendelian Randomization Framework
+Version: 0.1.0
+Authors@R:
+    person("Your", "Name", email = "you@example.com",
+           role = c("aut", "cre"))
+Description: An end-to-end framework for context-specific causal gene
+    discovery using dynamic expression quantitative trait loci (eQTL)
+    across cellular activation trajectories. Implements Mendelian
+    randomization, colocalization integration, weak-instrument
+    diagnostics, and dose-response meta-regression.
+License: MIT + file LICENSE
+Encoding: UTF-8
+RoxygenNote: 7.3.1
+Imports:
+    data.table,
+    ggplot2,
+    metafor
+Suggests:
+    knitr,
+    rmarkdown
+VignetteBuilder: knitr
+Depends: R (>= 4.1.0)
