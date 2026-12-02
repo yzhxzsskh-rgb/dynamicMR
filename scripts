@@ -1,0 +1,143 @@
+#!/usr/bin/env Rscript
+# ================================================================
+# dynamic_MR_pipeline.R
+# ----------------------------------------------------------------
+# End-to-end pipeline for dynamic eQTL-guided Mendelian randomization
+# across CD4+ T-cell activation trajectories.
+#
+# Author:  [cyf]
+# License: MIT
+# Repo:    https://github.com/yzhxzsskh-rgb/dynamicMR
+#
+# Usage:
+#   Rscript scripts/dynamic_MR_pipeline.R \
+#     --mr    /path/to/mr_res_dynamic.Rdata \
+#     --coloc /path/to/coloc_res.csv \
+#     --out   /path/to/output_dir \
+#     --gene  HSD17B12            # optional: deep-dive gene
+# ================================================================
+
+# ---------- 0. Parse command-line arguments --------------------
+args <- commandArgs(trailingOnly = TRUE)
+get_arg <- function(name, default = NULL) {
+  idx <- grep(paste0("^--", name, "$"), args)
+  if (length(idx) == 0) return(default)
+  args[idx + 1]
+}
+
+mr_path    <- get_arg("mr",    "mr_res_dynamic.Rdata")
+coloc_path <- get_arg("coloc", "coloc_res.csv")
+out_dir    <- get_arg("out",   "results")
+gene       <- get_arg("gene",  "HSD17B12")
+
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+# ---------- 1. Load libraries ---------------------------------
+suppressPackageStartupMessages({
+  library(data.table)
+  library(ggplot2)
+})
+
+# Source package functions (if not installed as a package)
+pkg_root <- normalizePath(file.path(dirname(sys.frame(1)$ofile %||% "."), ".."),
+                          mustWork = FALSE)
+for (f in list.files(file.path(pkg_root, "R"), pattern = "\\.R$", full.names = TRUE)) {
+  source(f)
+}
+`%||%` <- function(a, b) if (!is.null(a)) a else b
+
+# ---------- 2. Load data --------------------------------------
+cat("\n===== Step 1: Load data =====\n")
+if (grepl("\\.Rdata$", mr_path)) {
+  load(mr_path)
+  mr_dt <- get(ls()[ls() != "mr_path"][1])  # grab the loaded object
+  setDT(mr_dt)
+} else {
+  mr_dt <- fread(mr_path)
+}
+cat("MR records:", nrow(mr_dt), "\n")
+
+coloc_dt <- if (file.exists(coloc_path)) fread(coloc_path) else NULL
+if (!is.null(coloc_dt)) {
+  setDT(coloc_dt)
+  cat("Coloc records:", nrow(coloc_dt), "\n")
+}
+
+# ---------- 3. Parse cell / time ------------------------------
+cat("\n===== Step 2: Parse cell-time =====\n")
+mr_dt[, Cell := sub("_\\d+[hd]$", "", exposure)]
+mr_dt[, Time := sub(".*_(\\d+[hd])$", "\\1", exposure)]
+
+# ---------- 4. Genome-wide summary ----------------------------
+cat("\n===== Step 3: Genome-wide significant genes =====\n")
+sig_summary <- genomewide_summary(mr_dt, coloc_dt, outcome_name = "Stroke")
+print(sig_summary)
+fwrite(sig_summary, file.path(out_dir, "genomewide_significant_genes.csv"))
+
+# ---------- 5. Deep-dive gene ---------------------------------
+cat("\n===== Step 4: Deep-dive into", gene, "=====\n")
+sub <- mr_dt[gene.exposure == gene & outcome == "Stroke", ]
+if (!is.null(coloc_dt)) {
+  sub[, merge_key := paste(exposure, gene.exposure, sep = "|")]
+  coloc_sub <- coloc_dt[Gene == gene, .(Cell, PP.H4 = H4)]
+  coloc_sub[, merge_key := paste(Cell, gene, sep = "|")]
+  sub <- merge(sub, coloc_sub[, .(merge_key, PP.H4)], by = "merge_key", all.x = TRUE)
+}
+fwrite(sub, file.path(out_dir, paste0(gene, "_full_results.csv")))
+
+# ---------- 6. Dose-response meta-regression ------------------
+cat("\n===== Step 5: Dose-response meta-regression =====\n")
+if (requireNamespace("metafor", quietly = TRUE)) {
+  dr <- dose_response(sub)
+  print(dr$summary)
+  fwrite(dr$summary, file.path(out_dir, paste0(gene, "_dose_response.csv")))
+} else {
+  cat("Skipped: install.packages('metafor') to enable.\n")
+}
+
+# ---------- 7. Figures ----------------------------------------
+cat("\n===== Step 6: Generate figures =====\n")
+
+# 7A. Heatmap
+sig_genes <- sig_summary$gene.exposure
+heat <- mr_dt[gene.exposure %in% sig_genes & qvalue < 0.05,
+              .(Cell, Time, gene.exposure, qval = min(qvalue)),
+              by = .(exposure, gene.exposure)]
+heat[, label := paste(Cell, Time, sep = "\n")]
+
+p_heat <- ggplot(heat, aes(x = label, y = gene.exposure, fill = qval)) +
+  geom_tile(color = "white", linewidth = 0.4) +
+  scale_fill_gradient(low = "#D73027", high = "#FFFFBF",
+                      name = "FDR q", trans = "log10") +
+  coord_fixed() +
+  labs(title = "Genome-wide dynamic MR: significant genes across CD4+ T-cell states",
+       x = NULL, y = NULL) +
+  theme_bw(base_size = 11) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 7),
+        axis.text.y = element_text(size = 9))
+ggsave(file.path(out_dir, "Fig1_heatmap.pdf"), p_heat, width = 12, height = 6)
+
+# 7B. Forest plot for the deep-dive gene
+sub_p <- sub[order(or), ]
+sub_p[, label := factor(paste(Cell, Time, sep = "_"),
+                        levels = paste(Cell, Time, sep = "_"))]
+sub_p[, logOR := log(or)]
+sub_p[, se_logOR := (log(or_uci95) - log(or_lci95)) / (2 * 1.96)]
+sub_p[, sig := ifelse(qvalue < 0.05 & PP.H4 > 0.8, "FDR<0.05 & PP.H4>0.8",
+               ifelse(qvalue < 0.05, "FDR<0.05", "NS"))]
+
+p_forest <- ggplot(sub_p, aes(x = label, y = logOR)) +
+  geom_point(aes(color = sig), size = 2.5) +
+  geom_errorbar(aes(ymin = log(or_lci95), ymax = log(or_uci95), color = sig),
+                width = 0.3) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  scale_color_manual(values = c("FDR<0.05 & PP.H4>0.8" = "#D73027",
+                                "FDR<0.05" = "#FC8D59",
+                                "NS" = "#A6A6A6")) +
+  coord_flip() +
+  labs(title = paste(gene, "— MR effect on ischemic stroke"),
+       x = NULL, y = "log(OR)", color = "Significance") +
+  theme_bw(base_size = 11)
+ggsave(file.path(out_dir, paste0(gene, "_forest.pdf")), p_forest, width = 8, height = 6)
+
+cat("\n===== Done. Results saved to", normalizePath(out_dir), "=====\n")
